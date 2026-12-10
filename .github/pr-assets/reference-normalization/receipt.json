@@ -1,0 +1,21 @@
+{
+  "status": 200,
+  "receipt": {
+    "commandId": "465ef776-cd77-4c91-8403-24e243e28b4c",
+    "projectId": "1eac60c3-b92a-4b44-8dd7-ce602a822b09",
+    "inputFingerprint": "e703cd10ab9150f0e9e9756eab9274b67a04a3ec16b95057bb99156d7d1e5c53",
+    "status": "accepted",
+    "changed": [
+      {
+        "objectType": "job",
+        "id": "bbaa0821-451d-5977-85d0-9924ef8e566a",
+        "revision": 1
+      }
+    ],
+    "jobIds": [
+      "bbaa0821-451d-5977-85d0-9924ef8e566a"
+    ],
+    "issues": [],
+    "eventCursor": 415
+  }
+}
