@@ -1,0 +1,43 @@
+{
+  "model": {
+    "modelId": "MiniMax-H3-Ref2VA-BF16-Turbo8",
+    "url": "http://8.92.9.154:8096/v1",
+    "protocol": "vllm_omni",
+    "videoAdapter": "minimax_h3"
+  },
+  "adjustments": [
+    {
+      "assetId": "9f46d0cc-4831-5844-9136-688826f6b20f",
+      "name": "图片生成-1783098766218.png",
+      "from": "6336×2688",
+      "to": "5760×2444",
+      "reason": "reference_image_edges"
+    }
+  ],
+  "uploads": [
+    {
+      "file": "reference-1.jpeg",
+      "assetId": "9f46d0cc-4831-5844-9136-688826f6b20f",
+      "assetName": "图片生成-1783098766218.png",
+      "kind": "image",
+      "mime": "image/jpeg",
+      "format": "JPEG",
+      "width": 5760,
+      "height": 2444,
+      "bytes": 1284413,
+      "sha256": "347ce77b9ff2a330e73a9fc93557d0e2db9484a649dd5fe033782078b2fcc7f9"
+    },
+    {
+      "file": "reference-2.png",
+      "assetId": "127e5726-22fe-58b8-a89f-f2d1c8e4eb76",
+      "assetName": "郑晚棠-不戴帽子.png",
+      "kind": "image",
+      "mime": "image/png",
+      "format": "PNG",
+      "width": 1664,
+      "height": 2496,
+      "bytes": 5384137,
+      "sha256": "8d4554435aaab097580157a47c23803f6dc61db56d78d7faf7ccea980b98b165"
+    }
+  ]
+}

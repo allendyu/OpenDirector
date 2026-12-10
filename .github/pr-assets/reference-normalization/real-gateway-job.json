@@ -1,0 +1,28 @@
+{
+  "id": "video_gen_d2be618b32dc49759a876dfbc926d14b",
+  "object": "video",
+  "model": "MiniMax-H3-Ref2VA-BF16-Turbo8",
+  "status": "completed",
+  "size": "1120x480",
+  "seconds": "4",
+  "num_frames": 362,
+  "duration_s": 15.083333333333334,
+  "fps": 24.0,
+  "error": null,
+  "media_type": "video/mp4",
+  "file_name": "video_gen_d2be618b32dc49759a876dfbc926d14b.mp4",
+  "progress": 100,
+  "quality": "default",
+  "created_at": 1796883905,
+  "completed_at": 1796884384,
+  "inference_time_s": 479.11614835076034,
+  "peak_memory_mb": 16260.0,
+  "stage_durations": {
+    "MiniMaxH3Pipeline.encode_prompt": 5.982009204104543,
+    "MiniMaxH3Pipeline._encode_local_media": 0.1759714037179947,
+    "MiniMaxH3Pipeline.diffuse": 456.8445242708549,
+    "MiniMaxH3Pipeline.audio_vae.decode_latent": 0.3032759837806225,
+    "queue_wait_ms": 0.43654441833496094,
+    "stage_0_gen_ms": 479060.6596469879
+  }
+}
