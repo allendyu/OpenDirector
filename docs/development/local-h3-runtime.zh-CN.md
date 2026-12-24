@@ -21,6 +21,11 @@ H3 的私有状态位于 `local-h3`；按版本管理的 ComfyUI 框架由 H3 �
 `comfyui` 框架目录。下载支持断点续传，完成后按固定 SHA-256 校验，再去除
 `.part` 后缀。
 
+MOSS-Image 的每个权重文件在下载前会比较 Hugging Face（及其已配置镜像）和
+ModelScope 的真实 Range 下载速度，选择更快的可用来源。传输失败会写入来源健康缓存，
+下一个来源继续使用同一个 `.part` 文件。ModelScope 提供校验值相同的
+`Comfy-Org/MOSS-Image` 权重和归档的 lvladikov LoRA 文件。
+
 ## 环境要求
 
 - Windows x64 + NVIDIA 显卡。8 GB 显存可通过 ComfyUI 动态加载运行轻量档，

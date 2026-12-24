@@ -7,6 +7,9 @@ import httpx
 
 from opendirector import local_hardware
 from opendirector.domain.providers.local_models import local_error
+from opendirector.local_download_sources import (
+    ORIGINS, ArtifactRoute, ArtifactSource, config_root, hf_override, hub_offline, load_policy,
+)
 from opendirector.local_h3 import catalog, hardware, moss
 from opendirector.local_h3.client import ComfyUIClient
 from opendirector.local_h3.errors import LocalH3Error
@@ -49,6 +52,24 @@ class MossInstaller(Installer):
             return [moss.LORA]
         files = self.profile.artifacts
         return list(files if capabilities and 'accelerated' in capabilities else files[:-1])
+
+    def artifact_route(self, artifact):
+        if hf_override() is not None:
+            return None
+        root = config_root()
+        policy = load_policy(root)
+        paths = moss.source_paths(artifact)
+        sources = ('modelscope',) if hub_offline() else ('modelscope', 'huggingface')
+        candidates = []
+        seen = set()
+        for name in sources:
+            for index, endpoint in enumerate((ORIGINS[name], *policy.mirrors.get(name, ()))):
+                url = endpoint.rstrip('/') + paths[name]
+                if url in seen:
+                    continue
+                seen.add(url)
+                candidates.append(ArtifactSource(name, url, mirror=index > 0))
+        return ArtifactRoute(root, candidates, artifact.size, policy=policy, error_path=artifact.path)
 
     def space_plan(self, files: list[catalog.Artifact]) -> list[dict[str, str | int]]:
         volumes = hardware.space_requirements(self.layout.root, self.layout.models, files,
