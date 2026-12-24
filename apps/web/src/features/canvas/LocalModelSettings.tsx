@@ -368,7 +368,7 @@ function RemoveLocalModelDialog({
 }) {
   const [framework, setFramework] = useState(false);
   const [models, setModels] = useState(false);
-  const canFramework = Boolean(status.env_ready || status.source_version);
+  const canFramework = status.running || Object.values(status.capabilities).some(Boolean);
   const canModels = status.weights_bytes > 0;
   const confirm = async () => {
     if (!framework && !models) {
@@ -416,7 +416,7 @@ function RemoveLocalModelDialog({
                    onChange={(event) => setModels(event.target.checked)} />
             <span>
               <strong>{t("models.localH3.removeModels")}</strong>
-              <em>{t("models.localH3.removeModelsHint", { size: gigabytes(status.modelsBytes) })}</em>
+              <em>{t("models.localH3.removeModelsHint", { size: gigabytes(status.weights_bytes) })}</em>
             </span>
           </label>
         </div>

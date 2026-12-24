@@ -644,6 +644,31 @@ with tempfile.TemporaryDirectory() as directory:
         assert all(os.environ[key] == str(blocked) for key in keys)
 
 
+def test_h3_reuses_ready_moss_portable_runtime_in_place(tmp_path, monkeypatch):
+    from opendirector.local_h3 import catalog, installer as module
+
+    runtime_root = tmp_path / 'local-inference/local-moss-sft/runtime'
+    portable = runtime_root / f'portable-{catalog.COMFYUI_VERSION}'
+    source = portable / 'ComfyUI'
+    source.mkdir(parents=True)
+    (source / 'main.py').write_text('pass', encoding='utf-8')
+    (source / 'comfyui_version.py').write_text(f'__version__ = "{catalog.COMFYUI_VERSION}"', encoding='utf-8')
+    python = portable / 'python_embeded/python.exe'
+    python.parent.mkdir(parents=True)
+    python.touch()
+    for name in module.MSVC_LIBRARIES:
+        python.with_name(name).touch()
+    (portable / 'ready').touch()
+
+    installer = module.Installer(tmp_path / 'local-inference/local-h3', runtime_root=runtime_root)
+    monkeypatch.setattr(installer, '_run', lambda *args, **kwargs: pytest.fail('ready runtime must not be rebuilt'))
+    assert installer.ensure_runtime() == catalog.COMFYUI_VERSION
+    assert installer.layout.source == source
+    assert installer.layout.python == python
+    assert installer.runtime_ready()
+    assert not (tmp_path / 'local-inference/local-h3/runtime').exists()
+
+
 def test_portable_probe_requires_a_partial_7z_response():
     import httpx
 

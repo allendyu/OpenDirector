@@ -143,6 +143,7 @@ def local_h3_routes(engine: ComfyEngine) -> APIRouter:
             async with engine.lock:
                 engine.check_idle()
                 value = await run_in_threadpool(manager.relocate, body.path, move=body.move)
+                engine.bind_logs()
         except ValueError as error:
             raise ProjectError(str(error), 422, code='local_h3_path') from None
         except LocalH3Error as error:

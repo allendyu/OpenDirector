@@ -1,6 +1,6 @@
 # 本地 H3 运行时
 
-Windows 版 H3 和 MOSS 各自在独立目录安装官方 ComfyUI 0.49.0 NVIDIA 便携包。包内含 Python 3.13 和 PyTorch 2.14.1+cu130，无需系统 Git、Python 或 pip。H3 权重来自 ModelScope。
+Windows 版 H3 和 MOSS 共用一个按版本管理的 ComfyUI 0.49.0 NVIDIA 便携包。包内含 Python 3.13 和 PyTorch 2.14.1+cu130，无需系统 Git、Python 或 pip。H3 与 MOSS 仍分别保留权重、用户数据、输出、临时文件、日志、状态和服务进程。H3 权重来自 ModelScope。
 
 ## 安装内容
 
@@ -16,10 +16,10 @@ Windows 版 H3 和 MOSS 各自在独立目录安装官方 ComfyUI 0.49.0 NVIDIA 
 
 新安装的 H3 权重默认保存在推理账户的 `~/.cache/huggingface/hub`。设置里手动选择的目录下的 `hub` 优先。未手动选择时，缓存根目录依次采用 `HF_HUB_CACHE`、`$HF_HOME/hub`、`$XDG_CACHE_HOME/huggingface/hub` 或上述默认值。权重仍从 ModelScope 下载，直接使用缓存根目录下的 `diffusion_models/`、`text_encoders/`、`vae/` 和 `loras/`。安装目录下的 `models/` 只用于读取缓存中缺少的既有权重。新下载统一写到当前缓存。
 
-H3 依次使用 `OPENDIRECTOR_LOCAL_H3_ROOT`、安装弹窗保存的路径、
-`OPENDIRECTOR_LOCAL_MODELS_ROOT` 下的 `local-h3`，最后回退到
-工程数据目录下的 `.opendirector/local-inference/local-h3`。下载支持断点续传，完成后按固定
-SHA-256 校验，再去除 `.part` 后缀。
+H3 的私有状态位于 `local-h3`；按版本管理的 ComfyUI 框架由 H3 和 MOSS
+共用。如果已有可用的 MOSS portable 包，就原地复用，否则准备中性的
+`comfyui` 框架目录。下载支持断点续传，完成后按固定 SHA-256 校验，再去除
+`.part` 后缀。
 
 ## 环境要求
 
@@ -110,16 +110,16 @@ DynamicVRAM 流式加载会在 H3 采样阶段崩溃，估算路径可以完成�
 删除（文生视频/图生视频/首尾帧共用 fl2va 扩散模型），最后一个使用它的能力被卸载时
 才删除；文本编码器与 VAE 等公共权重会保留，供以后重新安装使用。
 
-模型卡片的「移除」提供两个独立选项：卸载推理框架（ComfyUI 源码与虚拟环境，保留
-权重）或卸载全部模型权重（四个能力，保留框架）；全选即全部删除。当不再有任何可用
-能力时，已保存的本地视频连接也会被删除，视频节点不再显示该模型。
+模型卡片的「移除」可以解除 H3 部署状态或删除 H3 权重，但不会删除共享的
+ComfyUI 框架，因为 MOSS 可能仍在使用它。当不再有任何可用能力时，已保存的本地
+视频连接也会被删除，视频节点不再显示该模型。
 
 ## 端口冲突
 
-默认端口是 `18188`。启动时如果该端口上已经有一个 argv 指向本机 local-h3 根目录的
-ComfyUI，会直接接管它（即使 `runtime.json` 因崩溃或应用重启丢失）。如果端口被其他
-程序占用，则自动改用下一个可用端口（18189–18218），并把已保存的模型连接地址改成
-新端口。可用 `OPENDIRECTOR_LOCAL_H3_PORT` 指定其他起始端口。手动排查占用：
+默认端口是 `18188`。只有在私有 `runtime.json` 仍含 bearer token，且进程 argv 同时精确
+匹配共享 `main.py`、当前模型的权重目录和用户目录时才会接管 ComfyUI。缺少该状态的
+监听进程不会被接管。如果端口被其他程序占用，则自动改用下一个可用端口（18189–18218），
+并把已保存的模型连接地址改成新端口。可用 `OPENDIRECTOR_LOCAL_H3_PORT` 指定其他起始端口。手动排查占用：
 
 ```powershell
 Get-NetTCPConnection -LocalPort 18188 -State Listen

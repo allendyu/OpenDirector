@@ -6,7 +6,6 @@ import json
 import os
 import platform
 import re
-import shutil
 import subprocess
 import tempfile
 import time
@@ -17,6 +16,7 @@ from urllib.parse import urlsplit
 from zipfile import ZipFile
 
 import httpx
+from filelock import FileLock
 
 from opendirector import local_hardware
 from opendirector.local_download_sources import ORIGINS, SourceRoute, config_root, hub_offline
@@ -41,9 +41,14 @@ PORTABLE = catalog.Artifact(
 class Layout:
     root: Path
     models: Path = field(default_factory=lambda: huggingface_paths()[1])
+    runtime_root: Path | None = None
+
+    def __post_init__(self):
+        if self.runtime_root is None:
+            self.runtime_root = self.root / 'runtime'
 
     @property
-    def portable(self) -> Path: return self.root / 'runtime' / f'portable-{catalog.COMFYUI_VERSION}'
+    def portable(self) -> Path: return self.runtime_root / f'portable-{catalog.COMFYUI_VERSION}'
     @property
     def source(self) -> Path: return self.portable / 'ComfyUI'
     @property
@@ -148,6 +153,18 @@ def managed_runtime_root(name: str) -> Path:
     return config_root() / name
 
 
+def managed_comfy_runtime_root() -> Path:
+    """New installations are model-neutral. Reuse an existing pinned bundle in place."""
+    base = config_root()
+    shared = base / 'comfyui'
+    version = f'portable-{catalog.COMFYUI_VERSION}'
+    for name in ('local-moss-sft', 'local-h3'):
+        previous = base / name / 'runtime'
+        if (previous / version / 'ready').is_file():
+            return previous
+    return shared
+
+
 def default_root() -> Path:
     explicit = os.environ.get('OPENDIRECTOR_LOCAL_H3_ROOT')
     if explicit:
@@ -202,8 +219,11 @@ class Installer:
     def artifact_url(self, artifact: catalog.Artifact) -> str:
         return modelscope.resolve_url(catalog.MODELSCOPE_REPO, catalog.MODELSCOPE_REVISION, artifact.path)
 
-    def __init__(self, root: Path | None = None, *, client: httpx.Client | None = None):
-        self.layout = Layout(Path(root) if root else default_root())
+    def __init__(self, root: Path | None = None, *, client: httpx.Client | None = None,
+                 runtime_root: Path | None = None):
+        selected_root = Path(root) if root else default_root()
+        self.layout = Layout(selected_root, runtime_root=runtime_root if runtime_root is not None else
+                             (managed_comfy_runtime_root() if root is None else None))
         self._client = client
         self.on_output: Callable[[str], None] | None = None
         self.transfer: PackageTransfer | None = None
@@ -322,10 +342,37 @@ class Installer:
 
     def ensure_env(self) -> None:
         marker = self.layout.portable / 'ready'
+        if self.env_ready():
+            return
         marker.unlink(missing_ok=True)
         self._run([self.layout.python, '-s', '-X', 'utf8', '-c',
                    'import torch, torchvision, torchaudio; print(torch.__version__, torch.version.cuda)'])
         marker.touch()
+
+    def ensure_runtime(self, progress: Callable[[str], None] | None = None) -> str:
+        """Prepare the versioned ComfyUI/Python bundle once for all model recipes."""
+        runtime = self.layout.runtime_root
+        runtime.mkdir(parents=True, exist_ok=True)
+        lock_path = runtime.parent / f'.comfyui-portable-{catalog.COMFYUI_VERSION}.lock'
+        with FileLock(str(lock_path), timeout=900, thread_local=False):
+            if self.runtime_ready():
+                if progress:
+                    progress('installed')
+                return self._version()
+            if progress:
+                progress('source')
+            version = self.ensure_source()
+            if version != catalog.COMFYUI_VERSION:
+                raise LocalH3Error('local_h3_source', detail=f'ComfyUI {version} != {catalog.COMFYUI_VERSION}')
+            if progress:
+                progress('environment')
+            if not self.env_ready():
+                self.ensure_env()
+            if not self.runtime_ready():
+                raise LocalH3Error('local_h3_python', detail='runtime readiness check failed')
+            if progress:
+                progress('installed')
+            return version
 
     def _client_or_new(self) -> tuple[httpx.Client, bool]:
         if self._client is not None:
@@ -404,7 +451,8 @@ class Installer:
         enabled = self._enabled_capabilities()
         ready = {item.id: item.id in enabled and self.capability_ready(item.id, files)
                  for item in self.capabilities}
-        available = not missing if capabilities or reference else any(ready.values())
+        requested = (set(capabilities or ()) & ready.keys()) | ({'r2v'} if reference else set())
+        available = (not missing and requested.issubset(enabled) if requested else any(ready.values()))
         installed = source_version == catalog.COMFYUI_VERSION and self.env_ready() and available
         return InstallStatus(installed=installed, root=str(self.layout.root),
                              platform_ok=self.platform_ok, source_version=source_version,
@@ -423,9 +471,10 @@ class Installer:
         ids = {item.id for item in self.capabilities}
         stored = state.get('enabledCapabilities')
         if stored is None:
-            return {capability for capability in ids
-                    if self.capability_ready(capability, ())}
-        return {capability for capability in stored if capability in ids}
+            stored = state.get('capabilities', []) if state.get('step') == 'installed' else []
+        if not isinstance(stored, list):
+            return set()
+        return {capability for capability in stored if isinstance(capability, str) and capability in ids}
 
     def _write_enabled(self, enabled: set[str]) -> None:
         state = _read_json(self.layout.state)
@@ -435,14 +484,10 @@ class Installer:
 
     def uninstall(self, *, capabilities=None, models: bool = False,
                   framework: bool = False) -> InstallStatus:
-        """Remove selected capabilities, all weights, or the inference runtime."""
+        """Remove model capabilities or weights without deleting the shared runtime."""
         layout = self.layout
         layout.ensure()
         enabled = self._enabled_capabilities()
-        if framework:
-            if (layout.root / 'runtime').exists():
-                shutil.rmtree(layout.root / 'runtime')
-            layout.runtime_state.unlink(missing_ok=True)
         if models:
             for artifact in self.all_files:
                 (layout.models / artifact.path).unlink(missing_ok=True)
@@ -462,6 +507,9 @@ class Installer:
                     if artifact.path not in needed:
                         (layout.models / artifact.path).unlink(missing_ok=True)
             enabled = remaining
+        if framework:
+            enabled = set()
+            layout.runtime_state.unlink(missing_ok=True)
         self._write_enabled(enabled)
         return self.status()
 
@@ -473,6 +521,7 @@ class Installer:
             raise LocalH3Error('local_h3_license')
         files = self.model_files(capabilities, reference)
         require_space(*installation_space(self.layout.root, self.layout.models, files, self.runtime_ready(),
+                                          runtime_root=self.layout.runtime_root,
                                           verify=self.verify_space_cache))
         total = catalog.artifact_bytes(files)
         self.layout.ensure()
@@ -491,12 +540,8 @@ class Installer:
             if progress:
                 progress({'step': step, **extra})
 
-        emit('source')
-        version = self.ensure_source()
-        if version != catalog.COMFYUI_VERSION:
-            raise LocalH3Error('local_h3_source', detail=f'ComfyUI {version} != {catalog.COMFYUI_VERSION}')
         emit('environment')
-        self.ensure_env()
+        self.ensure_runtime()
         emit('weights', total=total, artifact='', downloaded=0, percent=0)
         self.ensure_models(capabilities=capabilities, reference=reference,
                            progress=lambda name, done, total: emit(

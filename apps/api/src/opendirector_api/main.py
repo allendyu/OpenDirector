@@ -112,7 +112,7 @@ def create_app(store: LocalProjects | None = None, chat_provider=None, generatio
     creation_generation.tool_tasks = creation_tools
     catalog = ModelCatalog(model_configs, chat_provider or ChatCompletions(), availability)
     motion_generation = MotionGeneration(model_configs, chat_provider or ChatCompletions())
-    local_h3 = LocalH3Manager()
+    local_h3 = creation_generation.provider.comfyui.manager if generation_provider is None else LocalH3Manager()
     local_moss = creation_generation.provider.comfy_moss.manager if generation_provider is None else MossManager()
 
     def local_runtime_state(item: dict) -> dict:

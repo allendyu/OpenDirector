@@ -338,7 +338,7 @@ def test_supervisor_writes_loopback_auth_node(tmp_path):
     installer = Installer(tmp_path)
     supervisor = Supervisor(installer)
     supervisor._write_auth_node()
-    node = installer.layout.source / 'custom_nodes' / 'opendirector_auth.py'
+    node = installer.layout.root / 'custom_nodes' / 'opendirector_auth.py'
     text = node.read_text(encoding='utf-8')
     assert 'X-OpenDirector-Token' in text and '/prompt' in text
 
@@ -388,13 +388,16 @@ def test_runtime_state_accepts_bom(tmp_path, monkeypatch):
 
     installer = Installer(tmp_path)
     installer.layout.ensure()
-    installer.layout.runtime_state.write_text('{"pid": 1, "port": 18188, "startedAt": 0}',
+    installer.layout.runtime_state.write_text('{"pid": 1, "port": 18188, "startedAt": 0, "token": "t"}',
                                               encoding='utf-8-sig')
     supervisor = Supervisor(installer)
     monkeypatch.setattr(supervisor, 'healthy', lambda port, timeout=2: True)
     monkeypatch.setattr(supervisor, '_ours', lambda port: False)
     assert supervisor.running() is None
     monkeypatch.setattr(supervisor, '_ours', lambda port: True)
+    monkeypatch.setattr('opendirector.local_h3.supervisor._pid_on_port', lambda port: 0)
+    installer.layout.runtime_state.write_text('{"pid": 1, "port": 18188, "startedAt": 0, "token": "t"}',
+                                              encoding='utf-8-sig')
     assert supervisor.running().port == 18188
 
 
@@ -467,7 +470,7 @@ def test_model_list_reports_stopped_local_runtime(tmp_path, monkeypatch):
         assert local['localRuntimeRunning'] is False
 
 
-def test_supervisor_adopts_running_service_without_state(tmp_path, monkeypatch):
+def test_supervisor_does_not_adopt_running_service_without_state(tmp_path, monkeypatch):
     from opendirector.local_h3 import supervisor as module
     from opendirector.local_h3.installer import Installer
 
@@ -477,14 +480,12 @@ def test_supervisor_adopts_running_service_without_state(tmp_path, monkeypatch):
     monkeypatch.setattr(supervisor, 'healthy', lambda port, timeout=2: True)
     monkeypatch.setattr(supervisor, '_ours', lambda port: True)
     monkeypatch.setattr(module, '_pid_on_port', lambda port: 4242)
-    running = supervisor.running()
-    assert running is not None and running.pid == 4242 and running.port == 18188
-    assert '18188' in installer.layout.runtime_state.read_text(encoding='utf-8')
+    assert supervisor.running() is None
 
     other = module.Supervisor(installer, port=18188)
     monkeypatch.setattr(other, 'healthy', lambda port, timeout=2: True)
-    monkeypatch.setattr(other, '_ours', lambda port: False)
-    installer.layout.runtime_state.unlink()
+    installer.layout.runtime_state.write_text('{"pid":4242,"port":18188,"startedAt":0,"token":""}',
+                                              encoding='utf-8')
     assert other.running() is None
 
 
@@ -574,7 +575,7 @@ def test_uninstall_disables_capabilities_and_keeps_shared_files(tmp_path, monkey
     assert status.weights_bytes == 0 and not any(status.capabilities.values())
 
 
-def test_uninstall_framework_removes_runtime(tmp_path):
+def test_uninstall_framework_only_detaches_model(tmp_path):
     from opendirector.local_h3.installer import Installer
 
     installer = Installer(tmp_path)
@@ -583,7 +584,8 @@ def test_uninstall_framework_removes_runtime(tmp_path):
     (runtime / 'comfyui').mkdir(parents=True)
     (runtime / 'comfyui' / 'main.py').write_text('x', encoding='utf-8')
     installer.uninstall(framework=True)
-    assert not runtime.exists()
+    assert (runtime / 'comfyui' / 'main.py').is_file()
+    assert json.loads(installer.layout.state.read_text(encoding='utf-8'))['enabledCapabilities'] == []
 
 
 def test_local_h3_api_uninstall(tmp_path, monkeypatch):
@@ -625,6 +627,44 @@ def test_shared_model_root_preserves_separate_runtime_and_weight_locations(tmp_p
     assert default_root() == tmp_path / 'saved'
     monkeypatch.setenv('OPENDIRECTOR_LOCAL_H3_ROOT', str(tmp_path / 'explicit'))
     assert default_root() == tmp_path / 'explicit'
+
+
+def test_default_h3_reuses_moss_framework_but_keeps_model_state_separate(tmp_path, monkeypatch):
+    from opendirector.local_h3.installer import managed_comfy_runtime_root
+    from opendirector.local_h3.manager import LocalH3Manager
+    from opendirector.local_h3.moss_runtime import MossManager
+
+    monkeypatch.setenv('LOCALAPPDATA', str(tmp_path / 'localapp'))
+    monkeypatch.setenv('OPENDIRECTOR_LOCAL_MODELS_ROOT', str(tmp_path / 'managed'))
+    monkeypatch.setenv('HF_HUB_CACHE', str(tmp_path / 'weights'))
+    monkeypatch.delenv('OPENDIRECTOR_LOCAL_H3_ROOT', raising=False)
+    moss = MossManager()
+    h3 = LocalH3Manager()
+    assert managed_comfy_runtime_root() == moss.layout.runtime_root == h3.layout.runtime_root
+    assert moss.layout.portable == h3.layout.portable
+    assert moss.layout.root != h3.layout.root
+    assert moss.layout.models == h3.layout.models
+    assert moss.layout.user != h3.layout.user
+    assert moss.layout.outputs != h3.layout.outputs
+    assert moss.layout.logs != h3.layout.logs
+
+
+def test_managed_comfy_gpu_lock_prevents_parallel_model_servers(tmp_path, monkeypatch):
+    from opendirector.local_h3 import supervisor as module
+    from opendirector.local_h3.installer import Installer
+
+    monkeypatch.setattr(module, 'config_root', lambda: tmp_path / 'shared')
+    moss = module.Supervisor(Installer(tmp_path / 'moss'))
+    h3 = module.Supervisor(Installer(tmp_path / 'h3'))
+    lease = moss._acquire_gpu('GPU-A')
+    try:
+        with pytest.raises(LocalH3Error) as busy:
+            h3._acquire_gpu('GPU-A')
+        assert busy.value.code == 'local_model_busy'
+    finally:
+        moss._release_gpu(lease)
+    next_lease = h3._acquire_gpu('GPU-A')
+    h3._release_gpu(next_lease)
 
 
 def test_relocate_moves_the_managed_root(tmp_path, monkeypatch):
@@ -715,7 +755,7 @@ def test_supervisor_detaches_runtime_from_inherited_stdin(tmp_path, monkeypatch)
     monkeypatch.setattr(module.subprocess, 'Popen', fake_popen)
     monkeypatch.setattr(running, 'healthy', lambda port, timeout=2: True)
     monkeypatch.setattr(running, '_ours', lambda port: False)
-    monkeypatch.setattr(running, '_watch_exit', lambda process: None)
+    monkeypatch.setattr(running, '_watch_exit', lambda process, lock=None: None)
 
     started = running.start(timeout=5)
 
@@ -759,4 +799,5 @@ def test_installer_child_processes_detach_stdin(tmp_path, monkeypatch):
 
 @pytest.fixture(autouse=True)
 def isolated_h3_cache(tmp_path, monkeypatch):
+    monkeypatch.setenv('OPENDIRECTOR_LOCAL_MODELS_ROOT', str(tmp_path / 'managed'))
     monkeypatch.setenv('HF_HUB_CACHE', str(tmp_path / 'hub'))

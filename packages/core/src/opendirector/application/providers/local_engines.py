@@ -214,8 +214,7 @@ class ComfyEngine:
 
     def __init__(self, manager: LocalH3Manager, host: LocalModels) -> None:
         self.manager = manager
-        self.logs = DeploymentLogs(manager.layout.logs, getattr(self, 'directory_key', 'comfyui-h3-lite'), comfy=True)
-        manager.installer.on_output = self.logs.append_runtime_line
+        self.bind_logs()
         self.catalog_revision = 0
         self.device = host.device
         self.configs = host.configs
@@ -224,8 +223,12 @@ class ComfyEngine:
         self.failure: str | None = None
         self.lock = asyncio.Lock()
 
+    def bind_logs(self) -> None:
+        self.logs = DeploymentLogs(self.manager.layout.logs, getattr(self, 'directory_key', 'comfyui-h3-lite'), comfy=True)
+        self.manager.installer.on_output = self.logs.append_runtime_line
+
     def directories(self) -> dict[str, str]:
-        return {'runtime': str(self.manager.root / 'runtime'), 'weights': str(self.manager.layout.models),
+        return {'runtime': str(self.manager.layout.runtime_root), 'weights': str(self.manager.layout.models),
                 'logs': str(self.manager.layout.logs)}
 
     def recipes(self) -> list[Recipe]:
@@ -239,7 +242,7 @@ class ComfyEngine:
                     'progress': progress}
         status = await asyncio.to_thread(self.manager.status)
         capabilities = [key for key, enabled in status['capabilities'].items() if enabled]
-        if not self.failure and not capabilities and not status['env_ready'] and not status['weights_bytes']:
+        if not self.failure and not capabilities:
             return None
         if status['running']:
             state = 'running'

@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 import secrets
 import signal
 import socket
@@ -14,9 +15,11 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import httpx
+from filelock import FileLock, Timeout
 
 from opendirector import local_hardware
 from opendirector.local_model_paths import huggingface_paths
+from opendirector.local_download_sources import config_root
 from opendirector.local_h3 import hardware
 from opendirector.local_h3.errors import LocalH3Error
 from opendirector.local_h3.installer import Installer, Layout
@@ -44,6 +47,7 @@ async def require_open_director_token(request, handler):
 _prompt_server = getattr(PromptServer, "instance", None)
 if _prompt_server is not None:
     _prompt_server.app.middlewares.append(require_open_director_token)
+NODE_CLASS_MAPPINGS = {}
 '''
 
 
@@ -204,6 +208,8 @@ class Supervisor:
         self.port = port or int(os.environ.get('OPENDIRECTOR_LOCAL_H3_PORT') or 18188)
         self._process: subprocess.Popen | None = None
         self._job = None
+        self._gpu_lock: FileLock | None = None
+        self._gpu_guard = threading.Lock()
 
     @property
     def log_path(self) -> Path:
@@ -215,58 +221,70 @@ class Supervisor:
                 value = json.loads(self.layout.runtime_state.read_text(encoding='utf-8-sig'))
                 running = Running(int(value['pid']), int(value['port']),
                                   int(value.get('startedAt') or 0), str(value.get('token') or ''))
-                cache = value.get('models')
-                matches = self._ours(running.port) if cache is None else Path(cache) == self.layout.models
+                matches = bool(running.token) and self._ours(running.port)
                 if matches and self.healthy(running.port):
                     owner = _pid_on_port(running.port)
                     if owner and owner != running.pid:
-                        running = Running(owner, running.port, running.started_at, running.token)
-                        self._remember(running)
+                        return None
                     return running
             except (OSError, ValueError, KeyError):
                 pass
-            if not self.healthy(self.port) or not self._ours(self.port):
-                return None
-            pid = _pid_on_port(self.port)
-            self._remember(Running(pid, self.port, 0))
-            return Running(pid, self.port, 0)
+            # Without the persisted bearer token, an orphan listener cannot be
+            # safely adopted even when its health endpoint answers.
+            return None
         except Exception:
             logger.exception('failed to inspect the local H3 runtime')
             return None
 
     def _write_auth_node(self) -> None:
-        folder = self.layout.source / 'custom_nodes'
+        folder = self.layout.root / 'custom_nodes'
         path = folder / 'opendirector_auth.py'
         try:
             folder.mkdir(parents=True, exist_ok=True)
             if not path.is_file() or path.read_text(encoding='utf-8') != _AUTH_NODE:
                 path.write_text(_AUTH_NODE, encoding='utf-8')
-        except OSError:
-            pass
+        except OSError as error:
+            raise LocalH3Error('local_h3_start', detail=type(error).__name__) from error
 
-    def _remember(self, running: Running) -> None:
-        try:
-            self.layout.runtime_state.write_text(json.dumps(
-                {'pid': running.pid, 'port': running.port, 'startedAt': running.started_at,
-                 'token': running.token, 'models': str(self.layout.models)}),
-                encoding='utf-8')
-        except OSError:
-            pass
+    def _acquire_gpu(self, gpu: str) -> FileLock:
+        """Prevent two managed ComfyUI model servers loading onto the same GPU."""
+        with self._gpu_guard:
+            if self._gpu_lock is not None:
+                raise LocalH3Error('local_model_busy')
+            safe = ''.join(char if char.isalnum() else '_' for char in gpu)
+            lock_root = config_root()
+            lock_root.mkdir(parents=True, exist_ok=True)
+            lock = FileLock(str(lock_root / f'comfyui-gpu-{safe}.lock'), thread_local=False)
+            try:
+                lock.acquire(timeout=0)
+            except Timeout:
+                raise LocalH3Error('local_model_busy') from None
+            self._gpu_lock = lock
+            return lock
+
+    def _release_gpu(self, lease: FileLock) -> None:
+        with self._gpu_guard:
+            if self._gpu_lock is lease:
+                lease.release()
+                self._gpu_lock = None
 
     def _ours(self, port: int) -> bool:
-        """Only adopt a listener whose ComfyUI argv points at this local-h3 root."""
+        """Only adopt this model's listener, not a sibling using the shared source."""
         try:
             value = httpx.get(f'http://127.0.0.1:{port}/system_stats', timeout=2).json()
             args = value.get('system', {}).get('argv') or []
-            if '--models-directory' not in args:
+            if '--models-directory' not in args or '--user-directory' not in args:
                 return False
-            index = args.index('--models-directory') + 1
-            if index >= len(args) or Path(args[index]) != self.layout.models:
+            model_index = args.index('--models-directory') + 1
+            user_index = args.index('--user-directory') + 1
+            if model_index >= len(args) or user_index >= len(args):
                 return False
-            argv = ' '.join(args).lower()
-            root = str(self.layout.root).lower()
-            return root in argv and 'comfyui' in argv
-        except (httpx.HTTPError, ValueError, AttributeError):
+            if Path(args[model_index]).resolve() != self.layout.models.resolve():
+                return False
+            if Path(args[user_index]).resolve() != self.layout.user.resolve():
+                return False
+            return Path(args[0]).resolve() == (self.layout.source / 'main.py').resolve()
+        except (httpx.HTTPError, ValueError, AttributeError, TypeError, OSError):
             return False
 
     def healthy(self, port: int, timeout: float = 2.0) -> bool:
@@ -290,11 +308,7 @@ class Supervisor:
         self._write_auth_node()
         port = self.port
         if not _port_available(port):
-            if self.healthy(port) and self._ours(port):
-                pid = _pid_on_port(port)
-                adopted = Running(pid, port, 0)
-                self._remember(adopted)
-                return adopted
+            # A healthy orphan has no persisted authentication token; never adopt it.
             for candidate in range(port + 1, port + 31):
                 if _port_available(candidate):
                     port = candidate
@@ -305,6 +319,7 @@ class Supervisor:
         args = [
             str(self.layout.python), '-s', str(self.layout.source / 'main.py'),
             '--listen', '127.0.0.1', '--port', str(port), '--disable-auto-launch',
+            '--base-directory', str(self.layout.root),
             '--models-directory', str(self.layout.models),
             '--output-directory', str(self.layout.outputs),
             '--input-directory', str(self.layout.inputs),
@@ -326,14 +341,23 @@ class Supervisor:
         environment.update({'HF_HOME': str(huggingface_paths()[0]), 'HF_HUB_CACHE': str(self.layout.models),
                             'PYTHONUNBUFFERED': '1', 'PYTHONIOENCODING': 'utf-8',
                             'OPENDIRECTOR_H3_TOKEN': token})
+        if not cuda_uuid:
+            devices = local_hardware.visible_gpus(local_hardware.nvidia_gpus() or ())
+            selected = hardware.largest_gpu(devices)
+            cuda_uuid = selected.uuid if selected else None
         if cuda_uuid:
             environment['CUDA_VISIBLE_DEVICES'] = cuda_uuid
-        with self.log_path.open('ab') as log:
-            self._process = subprocess.Popen(args, cwd=str(self.layout.source), env=environment,
-                                             stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
-                                             creationflags=getattr(subprocess, 'CREATE_NEW_PROCESS_GROUP', 0))
+        lease = self._acquire_gpu(cuda_uuid or os.environ.get('CUDA_VISIBLE_DEVICES') or 'default')
+        try:
+            with self.log_path.open('ab') as log:
+                self._process = subprocess.Popen(args, cwd=str(self.layout.source), env=environment,
+                                                 stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
+                                                 creationflags=getattr(subprocess, 'CREATE_NEW_PROCESS_GROUP', 0))
+        except Exception:
+            self._release_gpu(lease)
+            raise
         self._job = _guard_child(self._process)
-        self._watch_exit(self._process)
+        self._watch_exit(self._process, lease)
         started = int(time.time())
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
@@ -350,6 +374,7 @@ class Supervisor:
 
     def stop(self, *, timeout: float = 30.0) -> bool:
         process = self._process
+        lease = self._gpu_lock
         if process is not None and process.poll() is None:
             _terminate(process.pid)
             try:
@@ -360,8 +385,8 @@ class Supervisor:
             current = self.running()
             if current is None:
                 return False
-            pid = current.pid or _pid_on_port(current.port)
-            if not pid:
+            pid = _pid_on_port(current.port)
+            if not pid or pid != current.pid:
                 raise LocalH3Error('local_model_busy')
             _terminate(pid)
             deadline = time.monotonic() + timeout
@@ -371,6 +396,8 @@ class Supervisor:
                 time.sleep(0.5)
         self.layout.runtime_state.unlink(missing_ok=True)
         self._process = None
+        if lease is not None:
+            self._release_gpu(lease)
         return True
 
     def stop_all(self) -> int:
@@ -397,18 +424,23 @@ class Supervisor:
             raise LocalH3Error('local_model_busy')
 
     def runtime_pids(self) -> list[int] | None:
-        """Process ids whose command line points at this root's ComfyUI entry."""
+        """Find only processes launched for this model's private user directory."""
+        user = str(self.layout.user.resolve())
+        source = str((self.layout.source / 'main.py').resolve())
         if os.name != 'nt':
-            output = _command_output(['pgrep', '-f', f'{self.layout.root}.*main.py'], timeout=10)
+            pattern = f'{re.escape(source)} .*--user-directory {re.escape(user)}( |$)'
+            output = _command_output(['pgrep', '-f', pattern], timeout=10)
             return [int(value) for value in output.split() if value.isdigit()]
-        script = ("$ErrorActionPreference = 'Stop'; $root = $env:OPENDIRECTOR_H3_ROOT; $ids = @("
+        script = ("$ErrorActionPreference = 'Stop'; $user = [regex]::Escape($env:OPENDIRECTOR_COMFY_USER); "
+                  "$source = [regex]::Escape($env:OPENDIRECTOR_COMFY_MAIN); $ids = @("
                   "Get-CimInstance Win32_Process -Filter \"Name='python.exe'\" | "
                   "Where-Object { $_.CommandLine -and "
-                  "$_.CommandLine.IndexOf($root, [System.StringComparison]::OrdinalIgnoreCase) -ge 0 -and "
-                  "$_.CommandLine -like '*main.py*' } | "
+                  "$_.CommandLine -match ('\\s--user-directory\\s+(?:\"' + $user + '\"|' + $user + ')(?:\\s|$)') -and "
+                  "$_.CommandLine -match ('\\s\"?' + $source + '\"?\\s') } | "
                   "Select-Object -ExpandProperty ProcessId); ConvertTo-Json -InputObject $ids -Compress")
         output = _command_output(['powershell', '-NoProfile', '-Command', script], timeout=20,
-                                 env={**os.environ, 'OPENDIRECTOR_H3_ROOT': str(self.layout.root)})
+                                 env={**os.environ, 'OPENDIRECTOR_COMFY_USER': user,
+                                      'OPENDIRECTOR_COMFY_MAIN': source})
         try:
             pids = json.loads(output)
         except json.JSONDecodeError:
@@ -417,9 +449,10 @@ class Supervisor:
             return None
         return pids
 
-    def _watch_exit(self, process: subprocess.Popen) -> None:
+    def _watch_exit(self, process: subprocess.Popen, lease: FileLock) -> None:
         def watch() -> None:
             code = process.wait()
+            self._release_gpu(lease)
             try:
                 with (self.layout.logs / 'comfyui-exit.log').open('a', encoding='utf-8') as handle:
                     handle.write(f'{time.strftime("%Y-%m-%dT%H:%M:%S")} pid={process.pid} exit={code}\n')

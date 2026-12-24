@@ -1,6 +1,6 @@
 # Local H3 runtime
 
-On Windows, H3 and MOSS each install the official ComfyUI 0.49.0 NVIDIA portable build in a separate directory. It includes Python 3.13 and PyTorch 2.14.1+cu130. No system Git, Python or pip is required. H3 weights come from ModelScope.
+On Windows, H3 and MOSS share one versioned ComfyUI 0.49.0 NVIDIA portable build. It includes Python 3.13 and PyTorch 2.14.1+cu130. No system Git, Python or pip is required. Each model keeps separate weights, user data, outputs, temporary files, logs, state and server processes. H3 weights come from ModelScope.
 
 ## What gets installed
 
@@ -16,10 +16,11 @@ On Windows, H3 and MOSS each install the official ComfyUI 0.49.0 NVIDIA portable
 
 New H3 installations store ModelScope weights under the inference account’s `~/.cache/huggingface/hub`. ComfyUI uses `diffusion_models/`, `text_encoders/`, `vae/` and `loras/` directly under this root. A manual selection in Settings takes precedence and uses its `hub` subfolder. Otherwise the overrides in priority order are `HF_HUB_CACHE`, `$HF_HOME/hub`, and `$XDG_CACHE_HOME/huggingface/hub`. Existing weights under `models/` are read-only fallbacks. New downloads always use the selected cache.
 
-H3 checks `OPENDIRECTOR_LOCAL_H3_ROOT`, the saved installer location, and
-`local-h3` under `OPENDIRECTOR_LOCAL_MODELS_ROOT` in that order. It falls back to
-the project data subfolder `.opendirector/local-inference/local-h3`. Downloads are resumable and verified against the
-pinned SHA-256 before a file is promoted out of its `.part` name.
+H3 stores private state under `local-h3`; the versioned ComfyUI framework is
+shared by H3 and MOSS. A ready existing MOSS portable bundle is reused in place;
+otherwise a neutral `comfyui` framework root is prepared. Downloads are resumable
+and verified against the pinned SHA-256 before a file is promoted out of its
+`.part` name.
 
 ## Requirements
 
@@ -130,19 +131,18 @@ stay while another enabled capability still needs them (t2v/i2v/flf2v share the
 fl2va diffusion model); uninstalling the last capability that needs a file
 deletes it, while the common text encoder and VAEs remain for future installs.
 
-The model card's **Remove** action offers two independent choices: uninstall the
-inference framework (ComfyUI source and virtual environment, keeping weights) or
-remove all model weights (all four capabilities, keeping the framework). Both
-together delete everything. When no capability remains, the saved local video
-connection is removed as well, so video nodes stop offering it.
+The model card's **Remove** action detaches the H3 deployment state or removes
+H3 model weights. It does not delete the shared ComfyUI framework, because MOSS
+may still use it. When no capability remains, the saved local video connection is
+removed as well, so video nodes stop offering it.
 
 ## Port conflicts
 
-The runtime prefers `18188`. On start it first adopts a healthy ComfyUI whose
-argv points at this local-h3 root, even when `runtime.json` was lost (for
-example after a crash or an app restart). If the port belongs to another
-program it picks the next free port (18189–18218) and the saved model
-connection is rewritten to that URL. Set `OPENDIRECTOR_LOCAL_H3_PORT` to force
+The runtime prefers `18188`. It only adopts a healthy ComfyUI when private
+runtime state contains its bearer token and the process argv matches the shared
+`main.py` plus this model's exact model and user directories. A listener without
+that state is never adopted. If the port belongs to another program it picks the
+next free port (18189–18218) and the saved model connection is rewritten to that URL. Set `OPENDIRECTOR_LOCAL_H3_PORT` to force
 a different base port. To inspect an occupant manually:
 
 ```powershell

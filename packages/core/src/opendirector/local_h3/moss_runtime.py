@@ -10,7 +10,7 @@ from opendirector.domain.providers.local_models import local_error
 from opendirector.local_h3 import catalog, hardware, moss
 from opendirector.local_h3.client import ComfyUIClient
 from opendirector.local_h3.errors import LocalH3Error
-from opendirector.local_h3.installer import Installer, _read_json, managed_runtime_root
+from opendirector.local_h3.installer import Installer, _read_json, managed_comfy_runtime_root, managed_runtime_root
 from opendirector.local_h3.manager import LocalH3Manager
 from opendirector.local_h3.supervisor import Running, Supervisor
 
@@ -52,7 +52,8 @@ class MossInstaller(Installer):
 
     def space_plan(self, files: list[catalog.Artifact]) -> list[dict[str, str | int]]:
         volumes = hardware.space_requirements(self.layout.root, self.layout.models, files,
-                                              self.runtime_ready(), verify=self.verify_space_cache)
+                                              self.runtime_ready(), runtime_root=self.layout.runtime_root,
+                                              verify=self.verify_space_cache)
         return [dict(volume=path.resolve().anchor, runtimeBytes=runtime, weightsBytes=weights,
                      freeBytes=free, requiredBytes=runtime + weights,
                      deficitBytes=max(0, runtime + weights - free))
@@ -72,7 +73,8 @@ class MossManager(LocalH3Manager):
     installer: MossInstaller
 
     def __init__(self, root: Path | None = None):
-        installer = MossInstaller(root or managed_runtime_root('local-moss-sft'))
+        installer = MossInstaller(root or managed_runtime_root('local-moss-sft'),
+                                  runtime_root=None if root is not None else managed_comfy_runtime_root())
         supervisor = Supervisor(installer, port=18288, extra_args_env='OPENDIRECTOR_LOCAL_MOSS_ARGS')
         super().__init__(installer=installer, supervisor=supervisor)
 

@@ -1068,7 +1068,8 @@ def test_windows_cleanup_requires_a_confirmed_empty_process_list(
     monkeypatch.setattr(supervisor, '_command_output', lambda *args, **kwargs: output)
     if output == '[]':
         manager.uninstall(framework=True)
-        assert not marker.exists()
+        assert marker.read_bytes() == b'in use'
+        assert not manager.installer._enabled_capabilities()
     else:
         with pytest.raises(LocalH3Error) as blocked:
             manager.uninstall(framework=True)
@@ -1402,6 +1403,7 @@ def test_cuda_catalog_keeps_metal_visible_without_authorizing_metal(tmp_path, mo
 
 @pytest.fixture(autouse=True)
 def isolated_h3_cache(tmp_path, monkeypatch):
+    monkeypatch.setenv('OPENDIRECTOR_LOCAL_MODELS_ROOT', str(tmp_path / 'managed'))
     monkeypatch.setenv('HF_HUB_CACHE', str(tmp_path / 'hub'))
 
 

@@ -39,7 +39,9 @@ def weight_path(root: Path, models: Path, item: catalog.Artifact) -> Path:
 
 
 def space_requirements(root: Path, models: Path, files: Iterable[catalog.Artifact],
-                       runtime_ready: bool, *, verify: bool = False) -> list[tuple[Path, int, int, int]]:
+                       runtime_ready: bool, *, runtime_root: Path | None = None,
+                       verify: bool = False) -> list[tuple[Path, int, int, int]]:
+    framework = runtime_root or root
     runtime = 0 if runtime_ready else catalog.EXTRA_BYTES
     weights = 0
     for item in files:
@@ -48,15 +50,17 @@ def space_requirements(root: Path, models: Path, files: Iterable[catalog.Artifac
                    path.is_file() and path.stat().st_size == item.size)
         if not present:
             weights += modelscope.remaining_bytes(models / item.path, item.size, item.sha256)
-    runtime_free = local_hardware.disk_free_bytes(root)
-    if local_hardware.existing_parent(root).stat().st_dev == local_hardware.existing_parent(models).stat().st_dev:
-        return [(root, runtime_free, runtime, weights)]
-    return [(root, runtime_free, runtime, 0), (models, local_hardware.disk_free_bytes(models), 0, weights)]
+    runtime_free = local_hardware.disk_free_bytes(framework)
+    same_runtime = local_hardware.existing_parent(framework).stat().st_dev == local_hardware.existing_parent(models).stat().st_dev
+    if same_runtime:
+        return [(framework, runtime_free, runtime, weights)]
+    return [(framework, runtime_free, runtime, 0), (models, local_hardware.disk_free_bytes(models), 0, weights)]
 
 
 def installation_space(root: Path, models: Path, files: Iterable[catalog.Artifact],
-                       runtime_ready: bool, *, verify: bool = False) -> tuple[Path, int, int]:
-    volumes = space_requirements(root, models, files, runtime_ready, verify=verify)
+                       runtime_ready: bool, *, runtime_root: Path | None = None,
+                       verify: bool = False) -> tuple[Path, int, int]:
+    volumes = space_requirements(root, models, files, runtime_ready, runtime_root=runtime_root, verify=verify)
     return min(((path, free, runtime + weights) for path, free, runtime, weights in volumes),
                key=lambda entry: entry[1] - entry[2])
 
@@ -68,7 +72,8 @@ def require_space(target: Path, free: int, needed: int) -> None:
 
 
 def checks(capabilities: list[str] | tuple[str, ...] | None, root: Path,
-           models: Path | None = None, *, runtime_ready: bool = False) -> dict[str, object]:
+           models: Path | None = None, *, runtime_ready: bool = False,
+           runtime_root: Path | None = None) -> dict[str, object]:
     """Detected values plus pass/fail rows for the selected capabilities."""
     devices = local_hardware.nvidia_gpus()
     detected_gpu = largest_gpu(devices or ())
@@ -77,7 +82,8 @@ def checks(capabilities: list[str] | tuple[str, ...] | None, root: Path,
     ram = host.memory_bytes or 0
     needed = catalog.install_bytes(capabilities)
     try:
-        _, free, needed = installation_space(root, models or root, catalog.artifacts_for(capabilities), runtime_ready)
+        _, free, needed = installation_space(root, models or root, catalog.artifacts_for(capabilities),
+                                             runtime_ready, runtime_root=runtime_root)
     except OSError:
         free = 0
     rows = [

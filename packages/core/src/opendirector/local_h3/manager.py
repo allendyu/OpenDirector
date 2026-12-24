@@ -44,7 +44,8 @@ class LocalH3Manager:
 
     def hardware(self, capabilities: list[str] | tuple[str, ...] | None = None) -> dict[str, object]:
         return hardware.checks(capabilities, self.layout.root, self.layout.models,
-                               runtime_ready=self.installer.runtime_ready())
+                               runtime_ready=self.installer.runtime_ready(),
+                               runtime_root=self.layout.runtime_root)
 
     @property
     def layout(self):
@@ -77,8 +78,11 @@ class LocalH3Manager:
         current = self.root.resolve()
         if target == current:
             return self.status()
-        if current == target or current in target.parents:
+        if current in target.parents:
             raise ValueError('安装路径不能位于当前安装目录内部。')
+        runtime_root = self.layout.runtime_root.resolve()
+        if move and current == runtime_root:
+            raise LocalH3Error('local_h3_path', detail=str(current))
         self.supervisor.stop_all()
         self.supervisor.require_stopped()
         if move and current.exists() and any(current.iterdir()):
@@ -88,7 +92,7 @@ class LocalH3Manager:
             shutil.move(str(current), str(target))
         target.mkdir(parents=True, exist_ok=True)
         save_root(target)
-        self.installer = Installer(target)
+        self.installer = Installer(target, runtime_root=runtime_root)
         self.supervisor = Supervisor(self.installer)
         return self.status()
 
